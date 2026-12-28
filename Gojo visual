@@ -1,420 +1,197 @@
--- FE_Gojo_Rayfield.lua
--- Front-End Gojo powers + Gojo Avatar Skin. Client-side only. Keyless.
--- Toggle GUI: RightShift. Keypad buttons for mobile.
+-- Fling_Throw_Rayfield.lua
+-- Rayfield GUI only. Power 1-1000, Radius 1-100, Vertical 0-500, Mode selector.
+-- Works on Delta mobile (via PlayerGui patch) and PC.
 
-local Players = game:GetService("Players")
-local RunService = game:GetService("RunService")
-local Workspace = game:GetService("Workspace")
+local Players=game:GetService("Players")
+local RunService=game:GetService("RunService")
+local UIS=game:GetService("UserInputService")
+local W=game:GetService("Workspace")
+local LP=Players.LocalPlayer
+local PG=LP:WaitForChild("PlayerGui")
 
-local Rayfield = loadstring(game:HttpGet("https://raw.githubusercontent.com/shlexware/Rayfield/main/source"))()
-local LP = Players.LocalPlayer
-
-local State = { Infinity = false, Red = false, Blue = false, GojoSkin = false }
+local Settings={
+ Power=500,
+ Radius=25,
+ Vert=120,
+ Mode="Forward",
+}
 
 local function getRoot()
-    local c = LP.Character
-    return c and c:FindFirstChild("HumanoidRootPart")
+ local c=LP.Character
+ return c and c:FindFirstChild("HumanoidRootPart")
 end
 
-local function getHumanoid()
-    local c = LP.Character
-    return c and c:FindFirstChildOfClass("Humanoid")
+local function doFling()
+ local root=getRoot() if not root then return end
+ local origin=root.Position
+ local look=root.CFrame.LookVector
+
+ local function launch(part)
+  if not part or part.Anchored or part==root then return end
+  local dist=(part.Position-origin).Magnitude
+  if dist>Settings.Radius then return end
+  local dir
+  if Settings.Mode=="Forward" then dir=look
+  elseif Settings.Mode=="Radial" then dir=(part.Position-origin).Unit
+  else dir=Vector3.new(0,1,0) end
+  local vel=dir*Settings.Power+Vector3.new(0,Settings.Vert,0)
+  pcall(function() part.AssemblyLinearVelocity=vel end)
+ end
+
+ for _,obj in ipairs(W:GetDescendants()) do
+  if obj:IsA("BasePart") and not obj:IsDescendantOf(LP.Character) then
+   launch(obj)
+  end
+ end
+
+ for _,plr in ipairs(Players:GetPlayers()) do
+  if plr~=LP and plr.Character then
+   launch(plr.Character:FindFirstChild("HumanoidRootPart"))
+  end
+ end
 end
 
-local function makePart(size, color, material, transparency)
-    local p = Instance.new("Part")
-    p.Anchored = true
-    p.CanCollide = false
-    p.CanQuery = false
-    p.CanTouch = false
-    p.Massless = true
-    p.Size = size
-    p.Color = color
-    p.Material = material or Enum.Material.Neon
-    p.Transparency = transparency or 0
-    p.Parent = Workspace
-    return p
+-- Load Rayfield (patched to PlayerGui for Delta)
+local Rayfield
+local urls={
+ "https://sirius.menu/rayfield",
+ "https://raw.githubusercontent.com/shlexware/Rayfield/main/source",
+}
+for _,u in ipairs(urls) do
+ local ok,src=pcall(function() return game:HttpGet(u) end)
+ if ok and type(src)=="string" and #src>500 then
+  src=src:gsub('game:GetService%("CoreGui"%)','game:GetService("Players").LocalPlayer:WaitForChild("PlayerGui")')
+  src=src:gsub('game%.CoreGui','game:GetService("Players").LocalPlayer:WaitForChild("PlayerGui")')
+  local ok2,res=pcall(function() return loadstring(src)() end)
+  if ok2 and res then Rayfield=res break end
+ end
 end
 
-local function cleanFolder(name)
-    local old = Workspace:FindFirstChild(name)
-    if old then old:Destroy() end
-    local f = Instance.new("Folder")
-    f.Name = name
-    f.Parent = Workspace
-    return f
+if Rayfield then
+ local Window=Rayfield:CreateWindow({
+  Name="Fling Changer",
+  LoadingTitle="Fling Changer",
+  LoadingSubtitle="1 - 1000 Power",
+  ConfigurationSaving={Enabled=false},
+  KeySystem=false,
+ })
+
+ local Tab=Window:CreateTab("Fling",nil)
+
+ Tab:CreateSlider({
+  Name="Fling Power (1 - 1000)",
+  Range={1,1000},
+  Increment=1,
+  CurrentValue=500,
+  Flag="Power",
+  Callback=function(v) Settings.Power=v end,
+ })
+
+ Tab:CreateSlider({
+  Name="Radius",
+  Range={1,100},
+  Increment=1,
+  CurrentValue=25,
+  Flag="Radius",
+  Callback=function(v) Settings.Radius=v end,
+ })
+
+ Tab:CreateSlider({
+  Name="Vertical Boost",
+  Range={0,500},
+  Increment=5,
+  CurrentValue=120,
+  Flag="Vert",
+  Callback=function(v) Settings.Vert=v end,
+ })
+
+ Tab:CreateDropdown({
+  Name="Launch Mode",
+  Options={"Forward","Radial","Sky"},
+  CurrentOption={"Forward"},
+  Flag="Mode",
+  Callback=function(v) Settings.Mode=v[1] end,
+ })
+
+ Tab:CreateButton({
+  Name="FLING!",
+  Callback=doFling,
+ })
+else
+ -- Fallback panel if Rayfield HTTP is blocked
+ local gui=Instance.new("ScreenGui",PG)
+ gui.Name="FlingPad" gui.ResetOnSpawn=false
+
+ local btn=Instance.new("TextButton",gui)
+ btn.Size=UDim2.fromOffset(110,44)
+ btn.Position=UDim2.new(0.5,-55,0.06,0)
+ btn.BackgroundColor3=Color3.fromRGB(200,40,40)
+ btn.TextColor3=Color3.new(1,1,1)
+ btn.Text="FLING!"
+ btn.Font=Enum.Font.GothamBold btn.TextSize=15
+ btn.MouseButton1Click:Connect(doFling)
+
+ local panel=Instance.new("Frame",gui)
+ panel.Size=UDim2.fromOffset(200,240)
+ panel.Position=UDim2.new(0.5,-100,0.14,0)
+ panel.BackgroundColor3=Color3.fromRGB(14,16,24)
+ panel.Visible=false
+
+ btn.MouseButton1Click:Connect(function()
+  panel.Visible=not panel.Visible
+ end)
+
+ local y=10
+ local function mkSlider(label,min,max,def,cb)
+  local lbl=Instance.new("TextLabel",panel)
+  lbl.Size=UDim2.new(1,-20,0,20)
+  lbl.Position=UDim2.new(0,10,0,y)
+  lbl.BackgroundTransparency=1
+  lbl.Text=label..": "..def
+  lbl.TextColor3=Color3.fromRGB(160,215,255)
+  lbl.Font=Enum.Font.Gotham
+  lbl.TextSize=12
+  lbl.TextXAlignment=Enum.TextXAlignment.Left
+  y+=22
+  local tb=Instance.new("TextBox",panel)
+  tb.Size=UDim2.new(1,-20,0,28)
+  tb.Position=UDim2.new(0,10,0,y)
+  tb.Text=tostring(def)
+  tb.TextColor3=Color3.new(1,1,1)
+  tb.BackgroundColor3=Color3.fromRGB(30,34,46)
+  tb.Font=Enum.Font.GothamBold
+  tb.TextSize=13
+  tb.FocusLost:Connect(function()
+   local n=tonumber(tb.Text)
+   if n then
+    n=math.clamp(n,min,max)
+    tb.Text=tostring(n)
+    lbl.Text=label..": "..n
+    cb(n)
+   else
+    tb.Text=tostring(def)
+   end
+  end)
+  y+=34
+ end
+
+ mkSlider("Power (1-1000)",1,1000,500,function(v) Settings.Power=v end)
+ mkSlider("Radius",1,100,25,function(v) Settings.Radius=v end)
+ mkSlider("Vert Boost",0,500,120,function(v) Settings.Vert=v end)
+
+ local modeBtn=Instance.new("TextButton",panel)
+ modeBtn.Size=UDim2.new(1,-20,0,32)
+ modeBtn.Position=UDim2.new(0,10,0,y)
+ modeBtn.BackgroundColor3=Color3.fromRGB(50,100,180)
+ modeBtn.TextColor3=Color3.new(1,1,1)
+ modeBtn.Text="Mode: Forward"
+ modeBtn.Font=Enum.Font.GothamBold
+ modeBtn.TextSize=13
+ local modes={"Forward","Radial","Sky"}
+ local idx=1
+ modeBtn.MouseButton1Click:Connect(function()
+  idx=idx%#modes+1
+  Settings.Mode=modes[idx]
+  modeBtn.Text="Mode: "..Settings.Mode
+ end)
 end
-
--- ── Gojo Avatar Skin (Client-Side Only) ─────────────────────────────────────
-local skinFolder, skinConn, skinTrail
-
-local function weldPart(part, char, offsetCF, parentFolder)
-    local hrp = getRoot()
-    if not hrp then return end
-    part.Anchored = false
-    part.CanCollide = false
-    part.Massless = true
-    part.Parent = parentFolder
-    local weld = Instance.new("WeldConstraint")
-    weld.Part0 = hrp
-    weld.Part1 = part
-    weld.Parent = part
-    part.CFrame = hrp.CFrame * offsetCF
-end
-
-local function applyGojoSkin(on)
-    if State.GojoSkin == on then return end
-    State.GojoSkin = on
-
-    if on then
-        local char = LP.Character
-        local hrp = getRoot()
-        if not char or not hrp then return end
-
-        if skinConn then skinConn:Disconnect() skinConn = nil end
-        if skinFolder then skinFolder:Destroy() end
-        skinFolder = cleanFolder("FE_Gojo_Skin")
-
-        local r6 = char:FindFirstChild("Torso") ~= nil
-
-        -- Dark uniform tint via Highlight
-        local hl = Instance.new("Highlight")
-        hl.Name = "_GojoHL"
-        hl.Adornee = char
-        hl.FillColor = Color3.fromRGB(18, 18, 22)
-        hl.FillTransparency = 0.2
-        hl.OutlineColor = Color3.fromRGB(255, 255, 255)
-        hl.OutlineTransparency = 0.5
-        hl.Parent = char
-
-        -- Spiky white hair (clusters of small blocks above the head)
-        local hair = Instance.new("Part")
-        hair.Name = "_GojoHair"
-        hair.Size = Vector3.new(1.1, 0.7, 1.1)
-        hair.Color = Color3.fromRGB(245, 245, 250)
-        hair.Material = Enum.Material.SmoothPlastic
-        weldPart(hair, char, CFrame.new(0, 0.55, 0.05), skinFolder)
-
-        local spikes = {
-            {CFrame.new(0, 0.95, 0.1) * CFrame.Angles(math.rad(-15), 0, 0), Vector3.new(0.35, 0.75, 0.35)},
-            {CFrame.new(-0.35, 0.85, 0.0) * CFrame.Angles(0, 0, math.rad(20)), Vector3.new(0.3, 0.65, 0.3)},
-            {CFrame.new(0.35, 0.85, 0.0) * CFrame.Angles(0, 0, math.rad(-20)), Vector3.new(0.3, 0.65, 0.3)},
-            {CFrame.new(0, 0.85, -0.3) * CFrame.Angles(math.rad(20), 0, 0), Vector3.new(0.35, 0.7, 0.35)},
-            {CFrame.new(-0.25, 0.8, -0.25) * CFrame.Angles(math.rad(15), 0, math.rad(15)), Vector3.new(0.25, 0.55, 0.25)},
-            {CFrame.new(0.25, 0.8, -0.25) * CFrame.Angles(math.rad(15), 0, math.rad(-15)), Vector3.new(0.25, 0.55, 0.25)},
-        }
-        for i, s in ipairs(spikes) do
-            local sp = Instance.new("Part")
-            sp.Name = "_GojoSpike" .. i
-            sp.Size = s[2]
-            sp.Color = Color3.fromRGB(250, 250, 255)
-            sp.Material = Enum.Material.SmoothPlastic
-            weldPart(sp, char, s[1], skinFolder)
-        end
-
-        -- Black blindfold wrapped over the head
-        local blindfold = Instance.new("Part")
-        blindfold.Name = "_GojoBlindfold"
-        blindfold.Size = Vector3.new(1.05, 0.32, 1.05)
-        blindfold.Color = Color3.fromRGB(10, 10, 12)
-        blindfold.Material = Enum.Material.SmoothPlastic
-        weldPart(blindfold, char, CFrame.new(0, 0.2, 0.05), skinFolder)
-
-        -- High-collar dark coat overlay
-        local coat = Instance.new("Part")
-        coat.Name = "_GojoCoat"
-        coat.Size = r6 and Vector3.new(2.15, 2.0, 1.05) or Vector3.new(2.1, 1.95, 0.95)
-        coat.Color = Color3.fromRGB(15, 15, 20)
-        coat.Material = Enum.Material.SmoothPlastic
-        coat.Transparency = 0.1
-        weldPart(coat, char, CFrame.new(0, 0.0, 0), skinFolder)
-
-        -- Dark pants overlay
-        local pants = Instance.new("Part")
-        pants.Name = "_GojoPants"
-        pants.Size = Vector3.new(1.9, 2.1, 0.95)
-        pants.Color = Color3.fromRGB(12, 12, 16)
-        pants.Material = Enum.Material.SmoothPlastic
-        pants.Transparency = 0.15
-        weldPart(pants, char, CFrame.new(0, -1.85, 0), skinFolder)
-
-        -- Blue/cyan aura (Limitless feel)
-        local aura = Instance.new("Part")
-        aura.Name = "_GojoAura"
-        aura.Shape = Enum.PartType.Ball
-        aura.Size = Vector3.new(5.2, 5.2, 5.2)
-        aura.Color = Color3.fromRGB(110, 190, 255)
-        aura.Material = Enum.Material.ForceField
-        aura.Transparency = 0.85
-        aura.Anchored = true
-        aura.CanCollide = false
-        aura.CanQuery = false
-        aura.Parent = skinFolder
-
-        skinConn = RunService.Heartbeat:Connect(function()
-            local r = getRoot()
-            if not r then return end
-            if aura and aura.Parent then
-                aura.CFrame = r.CFrame
-            end
-            -- Re-weld if character respawned
-            local currentChar = LP.Character
-            local hlObj = currentChar and currentChar:FindFirstChild("_GojoHL")
-            if not hlObj then
-                local newHl = Instance.new("Highlight")
-                newHl.Name = "_GojoHL"
-                newHl.Adornee = currentChar
-                newHl.FillColor = Color3.fromRGB(18, 18, 22)
-                newHl.FillTransparency = 0.2
-                newHl.OutlineColor = Color3.fromRGB(255, 255, 255)
-                newHl.OutlineTransparency = 0.5
-                newHl.Parent = currentChar
-            end
-        end)
-    else
-        if skinConn then skinConn:Disconnect() skinConn = nil end
-        if skinFolder then skinFolder:Destroy() skinFolder = nil end
-        local char = LP.Character
-        if char and char:FindFirstChild("_GojoHL") then
-            char._GojoHL:Destroy()
-        end
-    end
-end
-
--- ── Infinity ────────────────────────────────────────────────────────────────
-local infFolder, infConn, infSphere
-local function toggleInfinity(on)
-    if State.Infinity == on then return end
-    State.Infinity = on
-
-    if on then
-        if infConn then infConn:Disconnect() infConn = nil end
-        if infFolder then infFolder:Destroy() end
-
-        infFolder = cleanFolder("FE_Gojo_Infinity")
-        infSphere = makePart(Vector3.new(9, 9, 9), Color3.fromRGB(140, 220, 255), Enum.Material.ForceField, 0.7)
-        infSphere.Shape = Enum.PartType.Ball
-        infSphere.Parent = infFolder
-
-        infConn = RunService.Heartbeat:Connect(function()
-            local r = getRoot()
-            if not r or not infSphere or not infSphere.Parent then return end
-            infSphere.CFrame = r.CFrame
-            local h = getHumanoid()
-            if h and h.Health < h.MaxHealth then
-                h.Health = h.MaxHealth
-            end
-        end)
-    else
-        if infConn then infConn:Disconnect() infConn = nil end
-        if infFolder then infFolder:Destroy() infFolder = nil end
-        infSphere = nil
-    end
-end
-
--- ── Pull / Push shared loop ─────────────────────────────────────────────────
-local function runPullPush(name, color, forceSign, strength)
-    local folder = cleanFolder(name)
-    local orb = makePart(Vector3.new(6, 6, 6), color, Enum.Material.Neon, 0.15)
-    orb.Shape = Enum.PartType.Ball
-    orb.Parent = folder
-
-    local conn
-    local cached = {}
-    local alive = true
-
-    task.spawn(function()
-        while alive do
-            local o = orb.Position
-            cached = {}
-            for _, obj in ipairs(Workspace:GetDescendants()) do
-                if obj:IsA("BasePart") and not obj.Anchored
-                    and obj ~= orb and obj.Parent ~= folder then
-                    local d = (obj.Position - o).Magnitude
-                    if d < 45 then
-                        table.insert(cached, obj)
-                    end
-                end
-            end
-            task.wait(0.15)
-        end
-    end)
-
-    conn = RunService.Heartbeat:Connect(function()
-        local r = getRoot()
-        if not r or not orb.Parent then return end
-        orb.CFrame = orb.CFrame:Lerp(r.CFrame * CFrame.new(0, 0, -20), 0.25)
-
-        for _, obj in ipairs(cached) do
-            if obj and obj.Parent then
-                local dir = (orb.Position - obj.Position)
-                if dir.Magnitude > 0.1 then
-                    local unit = dir.Unit * forceSign
-                    pcall(function()
-                        obj.AssemblyLinearVelocity = unit * strength
-                    end)
-                end
-            end
-        end
-    end)
-
-    return function()
-        alive = false
-        if conn then conn:Disconnect() end
-        folder:Destroy()
-    end
-end
-
-local blueStop, redStop
-
-local function toggleBlue(on)
-    if State.Blue == on then return end
-    State.Blue = on
-    if on then
-        blueStop = runPullPush("FE_Gojo_Blue", Color3.fromRGB(40, 120, 255), 1, 80)
-    else
-        if blueStop then blueStop() blueStop = nil end
-    end
-end
-
-local function toggleRed(on)
-    if State.Red == on then return end
-    State.Red = on
-    if on then
-        redStop = runPullPush("FE_Gojo_Red", Color3.fromRGB(255, 50, 50), -1, 160)
-    else
-        if redStop then redStop() redStop = nil end
-    end
-end
-
--- ── Hollow Purple ───────────────────────────────────────────────────────────
-local purpleFolder
-local function firePurple()
-    if purpleFolder then purpleFolder:Destroy() end
-    purpleFolder = cleanFolder("FE_Gojo_Purple")
-    local r = getRoot()
-    if not r then return end
-
-    local beam = makePart(Vector3.new(8, 8, 120), Color3.fromRGB(180, 60, 255), Enum.Material.Neon, 0.1)
-    beam.CFrame = r.CFrame * CFrame.new(0, 0, -65)
-    beam.Parent = purpleFolder
-
-    local boom = makePart(Vector3.new(20, 20, 20), Color3.fromRGB(200, 80, 255), Enum.Material.Neon, 0.2)
-    boom.Shape = Enum.PartType.Ball
-    boom.CFrame = r.CFrame * CFrame.new(0, 0, -110)
-    boom.Parent = purpleFolder
-
-    local cam = Workspace.CurrentCamera
-    if cam then
-        local shakeConn
-        local tick = 0
-        shakeConn = RunService.RenderStepped:Connect(function()
-            tick += 1
-            if tick > 15 or not cam then
-                shakeConn:Disconnect()
-                return
-            end
-            cam.CFrame = cam.CFrame * CFrame.new(
-                math.random(-4, 4) / 20,
-                math.random(-4, 4) / 20,
-                0
-            )
-        end)
-    end
-
-    for _, obj in ipairs(Workspace:GetDescendants()) do
-        if obj:IsA("BasePart") and not obj.Anchored and obj.Parent ~= purpleFolder then
-            if (obj.Position - beam.Position).Magnitude < 60 then
-                pcall(function()
-                    obj.AssemblyLinearVelocity = beam.CFrame.LookVector * 220 + Vector3.new(0, 80, 0)
-                end)
-            end
-        end
-    end
-
-    task.delay(1.5, function()
-        if purpleFolder then purpleFolder:Destroy() purpleFolder = nil end
-    end)
-end
-
--- ── Speed ───────────────────────────────────────────────────────────────────
-local speedOn = false
-local speedConn
-local function toggleSpeed(on)
-    speedOn = on
-    local h = getHumanoid()
-    if h then h.WalkSpeed = on and 90 or 16 end
-    if on and not speedConn then
-        speedConn = RunService.Heartbeat:Connect(function()
-            local hum = getHumanoid()
-            if hum and speedOn then hum.WalkSpeed = 90 end
-        end)
-    elseif not on and speedConn then
-        speedConn:Disconnect()
-        speedConn = nil
-    end
-end
-
--- ── Blitz ───────────────────────────────────────────────────────────────────
-local function blitzForward()
-    local r = getRoot()
-    if not r then return end
-    r.CFrame = r.CFrame * CFrame.new(0, 0, -80)
-end
-
--- ── Mobile pad ──────────────────────────────────────────────────────────────
-local pad = Instance.new("ScreenGui")
-pad.Name = "GojoMobilePad"
-pad.ResetOnSpawn = false
-pad.Parent = game:GetService("CoreGui")
-
-local function mkBtn(text, pos, fn)
-    local b = Instance.new("TextButton")
-    b.Size = UDim2.fromOffset(80, 44)
-    b.Position = pos
-    b.BackgroundColor3 = Color3.fromRGB(20, 20, 30)
-    b.TextColor3 = Color3.fromRGB(180, 220, 255)
-    b.Text = text
-    b.TextSize = 13
-    b.Font = Enum.Font.GothamBold
-    b.Parent = pad
-    b.MouseButton1Click:Connect(fn)
-    return b
-end
-
-mkBtn("Skin", UDim2.new(0, 10, 0.45, 0), function() applyGojoSkin(not State.GojoSkin) end)
-mkBtn("Infinity", UDim2.new(0, 95, 0.45, 0), function() toggleInfinity(not State.Infinity) end)
-mkBtn("Blue", UDim2.new(0, 180, 0.45, 0), function() toggleBlue(not State.Blue) end)
-mkBtn("Red", UDim2.new(0, 10, 0.55, 0), function() toggleRed(not State.Red) end)
-mkBtn("Purple", UDim2.new(0, 95, 0.55, 0), firePurple)
-mkBtn("Blitz", UDim2.new(0, 180, 0.55, 0), blitzForward)
-mkBtn("Speed", UDim2.new(0, 10, 0.65, 0), function() toggleSpeed(not speedOn) end)
-
--- ── Rayfield UI ─────────────────────────────────────────────────────────────
-local Window = Rayfield:CreateWindow({
-    Name = "FE Gojo",
-    LoadingTitle = "FE Gojo",
-    LoadingSubtitle = "Client-side powers",
-    ConfigurationSaving = { Enabled = false },
-    KeySystem = false,
-})
-
-local Tab = Window:CreateTab("Powers", nil)
-
-Tab:CreateToggle({ Name = "Gojo Avatar Skin", CurrentValue = false, Callback = applyGojoSkin })
-Tab:CreateToggle({ Name = "Infinity", CurrentValue = false, Callback = toggleInfinity })
-Tab:CreateToggle({ Name = "Blue (Pull)", CurrentValue = false, Callback = toggleBlue })
-Tab:CreateToggle({ Name = "Red (Push)", CurrentValue = false, Callback = toggleRed })
-Tab:CreateButton({ Name = "Hollow Purple", Callback = firePurple })
-Tab:CreateToggle({ Name = "Speed (90)", CurrentValue = false, Callback = toggleSpeed })
-Tab:CreateButton({ Name = "Blitz Forward", Callback = blitzForward })
-
--- ── Respawn cleanup ─────────────────────────────────────────────────────────
-LP.CharacterAdded:Connect(function()
-    task.wait(0.5)
-    if State.GojoSkin then applyGojoSkin(false) applyGojoSkin(true) end
-    if State.Infinity then toggleInfinity(true) end
-    if State.Blue then toggleBlue(true) end
-    if State.Red then toggleRed(true) end
-    if speedOn then toggleSpeed(true) end
-end)
