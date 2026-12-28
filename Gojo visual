@@ -1,35 +1,23 @@
 -- FE_Gojo_Rayfield.lua
 -- Front-End Gojo powers. Visuals + local movement/health. Keyless.
--- Toggle GUI: RightShift.  Keypad buttons for mobile.
+-- Toggle GUI: RightShift. Keypad buttons for mobile.
 
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
-local UserInputService = game:GetService("UserInputService")
-local Lighting = game:GetService("Lighting")
-local TweenService = game:GetService("TweenService")
 local Workspace = game:GetService("Workspace")
 
 local Rayfield = loadstring(game:HttpGet("https://raw.githubusercontent.com/shlexware/Rayfield/main/source"))()
 local LP = Players.LocalPlayer
 
-local State = {
-    Infinity = false,
-    Red = false,
-    Blue = false,
-    Purple = false,
-}
-
-local function getChar()
-    return LP.Character
-end
+local State = { Infinity = false, Red = false, Blue = false }
 
 local function getRoot()
-    local c = getChar()
+    local c = LP.Character
     return c and c:FindFirstChild("HumanoidRootPart")
 end
 
 local function getHumanoid()
-    local c = getChar()
+    local c = LP.Character
     return c and c:FindFirstChildOfClass("Humanoid")
 end
 
@@ -57,11 +45,16 @@ local function cleanFolder(name)
     return f
 end
 
--- ── Infinity (visual barrier + local noclip feel) ───────────────────────────
+-- ── Infinity ────────────────────────────────────────────────────────────────
 local infFolder, infConn, infSphere
 local function toggleInfinity(on)
+    if State.Infinity == on then return end
     State.Infinity = on
+
     if on then
+        if infConn then infConn:Disconnect() infConn = nil end
+        if infFolder then infFolder:Destroy() end
+
         infFolder = cleanFolder("FE_Gojo_Infinity")
         infSphere = makePart(Vector3.new(9, 9, 9), Color3.fromRGB(140, 220, 255), Enum.Material.ForceField, 0.7)
         infSphere.Shape = Enum.PartType.Ball
@@ -69,9 +62,8 @@ local function toggleInfinity(on)
 
         infConn = RunService.Heartbeat:Connect(function()
             local r = getRoot()
-            if not r then return end
+            if not r or not infSphere or not infSphere.Parent then return end
             infSphere.CFrame = r.CFrame
-            -- local client-only Health freeze so you appear unhittable to yourself
             local h = getHumanoid()
             if h and h.Health < h.MaxHealth then
                 h.Health = h.MaxHealth
@@ -80,82 +72,84 @@ local function toggleInfinity(on)
     else
         if infConn then infConn:Disconnect() infConn = nil end
         if infFolder then infFolder:Destroy() infFolder = nil end
+        infSphere = nil
     end
 end
 
--- ── Cursed Technique Lapse: Blue (local pull + orb) ─────────────────────────
-local blueFolder, blueConn
+-- ── Pull / Push shared loop ─────────────────────────────────────────────────
+local function runPullPush(name, color, forceSign, strength)
+    local folder = cleanFolder(name)
+    local orb = makePart(Vector3.new(6, 6, 6), color, Enum.Material.Neon, 0.15)
+    orb.Shape = Enum.PartType.Ball
+    orb.Parent = folder
+
+    local conn
+    local cached = {}
+    local scanConn = task.spawn(function()
+        while folder.Parent do
+            local o = orb.Position
+            cached = {}
+            for _, obj in ipairs(Workspace:GetDescendants()) do
+                if obj:IsA("BasePart") and not obj.Anchored
+                    and obj ~= orb and obj.Parent ~= folder then
+                    local d = (obj.Position - o).Magnitude
+                    if d < 45 then
+                        table.insert(cached, obj)
+                    end
+                end
+            end
+            task.wait(0.15)
+        end
+    end)
+
+    conn = RunService.Heartbeat:Connect(function()
+        local r = getRoot()
+        if not r or not orb.Parent then return end
+        orb.CFrame = orb.CFrame:Lerp(r.CFrame * CFrame.new(0, 0, -20), 0.25)
+
+        for _, obj in ipairs(cached) do
+            if obj and obj.Parent then
+                local dir = (orb.Position - obj.Position)
+                if dir.Magnitude < 0.1 then continue end
+                local unit = dir.Unit * forceSign
+                pcall(function()
+                    obj.AssemblyLinearVelocity = unit * strength
+                end)
+            end
+        end
+    end)
+
+    return function()
+        if conn then conn:Disconnect() end
+        task.cancel(scanConn)
+        folder:Destroy()
+    end
+end
+
+local blueStop, redStop
+
 local function toggleBlue(on)
+    if State.Blue == on then return end
     State.Blue = on
     if on then
-        blueFolder = cleanFolder("FE_Gojo_Blue")
-        local orb = makePart(Vector3.new(6, 6, 6), Color3.fromRGB(40, 120, 255), Enum.Material.Neon, 0.15)
-        orb.Shape = Enum.PartType.Ball
-        orb.Parent = blueFolder
-
-        local origin = getRoot() and getRoot().Position or Vector3.zero
-        blueConn = RunService.Heartbeat:Connect(function()
-            local r = getRoot()
-            if not r then return end
-            local target = r.CFrame * CFrame.new(0, 0, -18)
-            orb.CFrame = orb.CFrame:Lerp(target, 0.25)
-
-            -- Pull nearby client-visible parts/players toward the orb
-            for _, obj in ipairs(Workspace:GetDescendants()) do
-                if obj:IsA("BasePart") and obj ~= orb and not obj.Anchored and obj.Parent ~= blueFolder then
-                    local dist = (obj.Position - orb.Position).Magnitude
-                    if dist < 35 then
-                        local dir = (orb.Position - obj.Position).Unit
-                        pcall(function()
-                            obj.AssemblyLinearVelocity = dir * 80
-                        end)
-                    end
-                end
-            end
-        end)
+        blueStop = runPullPush("FE_Gojo_Blue", Color3.fromRGB(40, 120, 255), 1, 80)
     else
-        if blueConn then blueConn:Disconnect() blueConn = nil end
-        if blueFolder then blueFolder:Destroy() blueFolder = nil end
+        if blueStop then blueStop() blueStop = nil end
     end
 end
 
--- ── Cursed Technique Reversal: Red (local repulsion + blast) ────────────────
-local redFolder, redConn
 local function toggleRed(on)
+    if State.Red == on then return end
     State.Red = on
     if on then
-        redFolder = cleanFolder("FE_Gojo_Red")
-        local orb = makePart(Vector3.new(7, 7, 7), Color3.fromRGB(255, 50, 50), Enum.Material.Neon, 0.15)
-        orb.Shape = Enum.PartType.Ball
-        orb.Parent = redFolder
-
-        redConn = RunService.Heartbeat:Connect(function()
-            local r = getRoot()
-            if not r then return end
-            local target = r.CFrame * CFrame.new(0, 0, -22)
-            orb.CFrame = orb.CFrame:Lerp(target, 0.3)
-
-            -- Push nearby parts away
-            for _, obj in ipairs(Workspace:GetDescendants()) do
-                if obj:IsA("BasePart") and obj ~= orb and not obj.Anchored and obj.Parent ~= redFolder then
-                    local dist = (obj.Position - orb.Position).Magnitude
-                    if dist < 35 then
-                        local dir = (obj.Position - orb.Position).Unit
-                        pcall(function()
-                            obj.AssemblyLinearVelocity = dir * 160
-                        end)
-                    end
-                end
-            end
-        end)
+        redStop = runPullPush("FE_Gojo_Red", Color3.fromRGB(255, 50, 50), -1, 160)
     else
-        if redConn then redConn:Disconnect() redConn = nil end
-        if redFolder then redFolder:Destroy() redFolder = nil end
+        if redStop then redStop() redStop = nil end
     end
 end
 
--- ── Hollow Purple (combined visual beam) ────────────────────────────────────
-local purpleFolder, purpleConn
+-- ── Hollow Purple ───────────────────────────────────────────────────────────
+local purpleFolder
 local function firePurple()
     if purpleFolder then purpleFolder:Destroy() end
     purpleFolder = cleanFolder("FE_Gojo_Purple")
@@ -171,45 +165,40 @@ local function firePurple()
     boom.CFrame = r.CFrame * CFrame.new(0, 0, -110)
     boom.Parent = purpleFolder
 
-    -- Camera shake
     local cam = Workspace.CurrentCamera
     if cam then
-        local baseCF = cam.CFrame
-        task.spawn(function()
-            for i = 1, 15 do
-                if not cam then break end
-                cam.CFrame = baseCF * CFrame.new(
-                    math.random(-4, 4) / 10,
-                    math.random(-4, 4) / 10,
-                    0
-                )
-                task.wait(0.03)
+        local shakeConn
+        local tick = 0
+        shakeConn = RunService.RenderStepped:Connect(function()
+            tick += 1
+            if tick > 15 or not cam then
+                shakeConn:Disconnect()
+                return
             end
-            if cam then cam.CFrame = baseCF end
+            cam.CFrame = cam.CFrame * CFrame.new(
+                math.random(-4, 4) / 20,
+                math.random(-4, 4) / 20,
+                0
+            )
         end)
     end
 
-    -- Push local unanchored parts forward
     for _, obj in ipairs(Workspace:GetDescendants()) do
         if obj:IsA("BasePart") and not obj.Anchored and obj.Parent ~= purpleFolder then
-            local dist = (obj.Position - beam.Position).Magnitude
-            if dist < 60 then
+            if (obj.Position - beam.Position).Magnitude < 60 then
                 pcall(function()
-                    obj.AssemblyLinearVelocity = (beam.CFrame.LookVector * 220) + Vector3.new(0, 80, 0)
+                    obj.AssemblyLinearVelocity = beam.CFrame.LookVector * 220 + Vector3.new(0, 80, 0)
                 end)
             end
         end
     end
 
     task.delay(1.5, function()
-        if purpleFolder then
-            purpleFolder:Destroy()
-            purpleFolder = nil
-        end
+        if purpleFolder then purpleFolder:Destroy() purpleFolder = nil end
     end)
 end
 
--- ── Unmatched Speed (local WalkSpeed + blur) ────────────────────────────────
+-- ── Speed ───────────────────────────────────────────────────────────────────
 local speedOn = false
 local speedConn
 local function toggleSpeed(on)
@@ -219,9 +208,7 @@ local function toggleSpeed(on)
     if on and not speedConn then
         speedConn = RunService.Heartbeat:Connect(function()
             local hum = getHumanoid()
-            if hum and speedOn then
-                hum.WalkSpeed = 90
-            end
+            if hum and speedOn then hum.WalkSpeed = 90 end
         end)
     elseif not on and speedConn then
         speedConn:Disconnect()
@@ -229,14 +216,14 @@ local function toggleSpeed(on)
     end
 end
 
--- ── Teleport / Blitz ────────────────────────────────────────────────────────
+-- ── Blitz ───────────────────────────────────────────────────────────────────
 local function blitzForward()
     local r = getRoot()
     if not r then return end
     r.CFrame = r.CFrame * CFrame.new(0, 0, -80)
 end
 
--- ── Mobile + PC Keypad ──────────────────────────────────────────────────────
+-- ── Mobile pad ──────────────────────────────────────────────────────────────
 local pad = Instance.new("ScreenGui")
 pad.Name = "GojoMobilePad"
 pad.ResetOnSpawn = false
@@ -256,24 +243,12 @@ local function mkBtn(text, pos, fn)
     return b
 end
 
-mkBtn("Infinity", UDim2.new(0, 10, 0.55, 0), function()
-    toggleInfinity(not State.Infinity)
-end)
-mkBtn("Blue", UDim2.new(0, 95, 0.55, 0), function()
-    toggleBlue(not State.Blue)
-end)
-mkBtn("Red", UDim2.new(0, 180, 0.55, 0), function()
-    toggleRed(not State.Red)
-end)
-mkBtn("Purple", UDim2.new(0, 10, 0.65, 0), function()
-    firePurple()
-end)
-mkBtn("Blitz", UDim2.new(0, 95, 0.65, 0), function()
-    blitzForward()
-end)
-mkBtn("Speed", UDim2.new(0, 180, 0.65, 0), function()
-    toggleSpeed(not speedOn)
-end)
+mkBtn("Infinity", UDim2.new(0, 10, 0.55, 0), function() toggleInfinity(not State.Infinity) end)
+mkBtn("Blue", UDim2.new(0, 95, 0.55, 0), function() toggleBlue(not State.Blue) end)
+mkBtn("Red", UDim2.new(0, 180, 0.55, 0), function() toggleRed(not State.Red) end)
+mkBtn("Purple", UDim2.new(0, 10, 0.65, 0), firePurple)
+mkBtn("Blitz", UDim2.new(0, 95, 0.65, 0), blitzForward)
+mkBtn("Speed", UDim2.new(0, 180, 0.65, 0), function() toggleSpeed(not speedOn) end)
 
 -- ── Rayfield UI ─────────────────────────────────────────────────────────────
 local Window = Rayfield:CreateWindow({
@@ -286,43 +261,12 @@ local Window = Rayfield:CreateWindow({
 
 local Tab = Window:CreateTab("Powers", nil)
 
-Tab:CreateToggle({
-    Name = "Infinity",
-    CurrentValue = false,
-    Flag = "Inf",
-    Callback = toggleInfinity,
-})
-
-Tab:CreateToggle({
-    Name = "Blue (Pull)",
-    CurrentValue = false,
-    Flag = "Blue",
-    Callback = toggleBlue,
-})
-
-Tab:CreateToggle({
-    Name = "Red (Push)",
-    CurrentValue = false,
-    Flag = "Red",
-    Callback = toggleRed,
-})
-
-Tab:CreateButton({
-    Name = "Hollow Purple",
-    Callback = firePurple,
-})
-
-Tab:CreateToggle({
-    Name = "Speed (90 WalkSpeed)",
-    CurrentValue = false,
-    Flag = "Speed",
-    Callback = toggleSpeed,
-})
-
-Tab:CreateButton({
-    Name = "Blitz Forward",
-    Callback = blitzForward,
-})
+Tab:CreateToggle({ Name = "Infinity", CurrentValue = false, Callback = toggleInfinity })
+Tab:CreateToggle({ Name = "Blue (Pull)", CurrentValue = false, Callback = toggleBlue })
+Tab:CreateToggle({ Name = "Red (Push)", CurrentValue = false, Callback = toggleRed })
+Tab:CreateButton({ Name = "Hollow Purple", Callback = firePurple })
+Tab:CreateToggle({ Name = "Speed (90)", CurrentValue = false, Callback = toggleSpeed })
+Tab:CreateButton({ Name = "Blitz Forward", Callback = blitzForward })
 
 -- ── Respawn cleanup ─────────────────────────────────────────────────────────
 LP.CharacterAdded:Connect(function()
@@ -332,5 +276,3 @@ LP.CharacterAdded:Connect(function()
     if State.Red then toggleRed(true) end
     if speedOn then toggleSpeed(true) end
 end)
-
--- Keybind: RightShift toggles Rayfield window (built into Rayfield)
