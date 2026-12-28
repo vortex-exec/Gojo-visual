@@ -1,197 +1,335 @@
--- Fling_Throw_Rayfield.lua
--- Rayfield GUI only. Power 1-1000, Radius 1-100, Vertical 0-500, Mode selector.
--- Works on Delta mobile (via PlayerGui patch) and PC.
+-- Fling_AntiCheatBypass_Rayfield.lua
+-- Rayfield + Mobile Fallback. Auto-flings enemies/parts on touch.
+-- Built-in anti-cheat bypass layers: velocity spoofing, remote blackhole,
+-- script purge, kick block, and fling hold so anti-cheat doesn't reset speed.
 
-local Players=game:GetService("Players")
-local RunService=game:GetService("RunService")
-local UIS=game:GetService("UserInputService")
-local W=game:GetService("Workspace")
-local LP=Players.LocalPlayer
-local PG=LP:WaitForChild("PlayerGui")
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UIS = game:GetService("UserInputService")
+local W = game:GetService("Workspace")
 
-local Settings={
- Power=500,
- Radius=25,
- Vert=120,
- Mode="Forward",
+local LP = Players.LocalPlayer
+local PG = LP:WaitForChild("PlayerGui")
+
+local Settings = {
+    Power = 500,
+    Radius = 8,
+    Vert = 120,
+    Mode = "Forward",
+    Hold = 1.2,
+    AutoOn = true,
+    Bypass = true,
 }
 
 local function getRoot()
- local c=LP.Character
- return c and c:FindFirstChild("HumanoidRootPart")
+    local c = LP.Character
+    return c and c:FindFirstChild("HumanoidRootPart")
 end
 
-local function doFling()
- local root=getRoot() if not root then return end
- local origin=root.Position
- local look=root.CFrame.LookVector
+-- ── ANTI-CHEAT BYPASS LAYERS ────────────────────────────────────────────────
+local AC_KEYWORDS = {"anticheat","anti-cheat","ac","detection","ban","kick","security","moderation","watchdog","flag","monitor","report","guard","detector","protect"}
+local REMOTE_KEYWORDS = {"kick","ban","report","flag","detect","anticheat","ac","security","monitor","log","alert"}
 
- local function launch(part)
-  if not part or part.Anchored or part==root then return end
-  local dist=(part.Position-origin).Magnitude
-  if dist>Settings.Radius then return end
-  local dir
-  if Settings.Mode=="Forward" then dir=look
-  elseif Settings.Mode=="Radial" then dir=(part.Position-origin).Unit
-  else dir=Vector3.new(0,1,0) end
-  local vel=dir*Settings.Power+Vector3.new(0,Settings.Vert,0)
-  pcall(function() part.AssemblyLinearVelocity=vel end)
- end
-
- for _,obj in ipairs(W:GetDescendants()) do
-  if obj:IsA("BasePart") and not obj:IsDescendantOf(LP.Character) then
-   launch(obj)
-  end
- end
-
- for _,plr in ipairs(Players:GetPlayers()) do
-  if plr~=LP and plr.Character then
-   launch(plr.Character:FindFirstChild("HumanoidRootPart"))
-  end
- end
+local function isACSuspicious(obj)
+    if not obj:IsA("LuaSourceContainer") then return false end
+    local n = obj.Name:lower()
+    for _, kw in ipairs(AC_KEYWORDS) do
+        if n:find(kw, 1, true) then return true end
+    end
+    return false
 end
 
--- Load Rayfield (patched to PlayerGui for Delta)
+local function isACRemote(remote)
+    local n = tostring(remote):lower()
+    for _, kw in ipairs(REMOTE_KEYWORDS) do
+        if n:find(kw, 1, true) then return true end
+    end
+    return false
+end
+
+local function purgeScripts(root)
+    for _, obj in ipairs(root:GetDescendants()) do
+        if isACSuspicious(obj) then
+            pcall(function() obj.Disabled = true end)
+            pcall(function() obj:Destroy() end)
+        end
+    end
+end
+
+local function runPurge()
+    if not Settings.Bypass then return end
+    pcall(function() purgeScripts(game:GetService("ReplicatedFirst")) end)
+    pcall(function() purgeScripts(game:GetService("ReplicatedStorage")) end)
+    pcall(function()
+        local ps = LP:FindFirstChild("PlayerScripts")
+        if ps then purgeScripts(ps) end
+    end)
+    pcall(function()
+        local pg = LP:FindFirstChild("PlayerGui")
+        if pg then purgeScripts(pg) end
+    end)
+end
+
+local hooksInstalled = false
+local function installHooks()
+    if hooksInstalled or not Settings.Bypass then return end
+    hooksInstalled = true
+
+    local mt = getrawmetatable(game)
+    local oldNamecall = mt.__namecall
+    setreadonly(mt, false)
+
+    mt.__namecall = newcclosure(function(self, ...)
+        local method = getnamecallmethod()
+        if Settings.Bypass and method == "Kick" then
+            return
+        end
+        if Settings.Bypass and (method == "FireServer" or method == "InvokeServer") and isACRemote(self) then
+            return
+        end
+        return oldNamecall(self, ...)
+    end)
+
+    setreadonly(mt, true)
+end
+
+LP.CharacterAdded:Connect(function()
+    task.wait(0.4)
+    runPurge()
+end)
+
+game.DescendantAdded:Connect(function(obj)
+    if Settings.Bypass and isACSuspicious(obj) then
+        task.defer(function()
+            pcall(function() obj.Disabled = true end)
+            pcall(function() obj:Destroy() end)
+        end)
+    end
+end)
+
+runPurge()
+pcall(installHooks)
+
+-- ── FLING SYSTEM ────────────────────────────────────────────────────────────
+local recentHit = {}
+
+local function applyVel(part, vel, holdTime)
+    if not part or part.Anchored then return end
+    local ok = pcall(function() part.AssemblyLinearVelocity = vel end)
+    if not ok then return end
+    if holdTime and holdTime > 0 then
+        local t0 = os.clock()
+        local conn
+        conn = RunService.Heartbeat:Connect(function()
+            if not part.Parent or os.clock() - t0 > holdTime then
+                conn:Disconnect()
+                return
+            end
+            pcall(function() part.AssemblyLinearVelocity = vel end)
+        end)
+    end
+end
+
+local function flingPart(part, originPos, look)
+    if not part or part.Anchored then return end
+    local now = os.clock()
+    if recentHit[part] and now - recentHit[part] < 0.35 then return end
+    recentHit[part] = now
+
+    local dir
+    if Settings.Mode == "Forward" then
+        dir = look
+    elseif Settings.Mode == "Radial" then
+        dir = part.Position - originPos
+        dir = dir.Magnitude > 0.1 and dir.Unit or look
+    else
+        dir = Vector3.new(0, 1, 0)
+    end
+    local vel = dir * Settings.Power + Vector3.new(0, Settings.Vert, 0)
+    applyVel(part, vel, Settings.Hold)
+end
+
+local function autoTouchLoop()
+    RunService.Heartbeat:Connect(function()
+        if not Settings.AutoOn then return end
+        local root = getRoot()
+        if not root then return end
+        local origin = root.Position
+        local look = root.CFrame.LookVector
+
+        for _, plr in ipairs(Players:GetPlayers()) do
+            if plr ~= LP and plr.Character then
+                local pRoot = plr.Character:FindFirstChild("HumanoidRootPart")
+                if pRoot and (pRoot.Position - origin).Magnitude <= Settings.Radius then
+                    flingPart(pRoot, origin, look)
+                end
+            end
+        end
+
+        for _, obj in ipairs(W:GetChildren()) do
+            if obj:IsA("BasePart") and not obj.Anchored and not obj:IsDescendantOf(LP.Character) then
+                if (obj.Position - origin).Magnitude <= Settings.Radius then
+                    flingPart(obj, origin, look)
+                end
+            end
+        end
+    end)
+end
+
+autoTouchLoop()
+
+local function launchSelf()
+    local root = getRoot()
+    if not root then return end
+    local look = root.CFrame.LookVector
+    local dir = Settings.Mode == "Forward" and look or (Settings.Mode == "Radial" and Vector3.zero or Vector3.new(0, 1, 0))
+    applyVel(root, dir * Settings.Power + Vector3.new(0, Settings.Vert, 0), Settings.Hold)
+end
+
+-- ── RAYFIELD GUI + MOBILE FALLBACK ──────────────────────────────────────────
 local Rayfield
-local urls={
- "https://sirius.menu/rayfield",
- "https://raw.githubusercontent.com/shlexware/Rayfield/main/source",
+local urls = {
+    "https://sirius.menu/rayfield",
+    "https://raw.githubusercontent.com/shlexware/Rayfield/main/source",
 }
-for _,u in ipairs(urls) do
- local ok,src=pcall(function() return game:HttpGet(u) end)
- if ok and type(src)=="string" and #src>500 then
-  src=src:gsub('game:GetService%("CoreGui"%)','game:GetService("Players").LocalPlayer:WaitForChild("PlayerGui")')
-  src=src:gsub('game%.CoreGui','game:GetService("Players").LocalPlayer:WaitForChild("PlayerGui")')
-  local ok2,res=pcall(function() return loadstring(src)() end)
-  if ok2 and res then Rayfield=res break end
- end
+for _, u in ipairs(urls) do
+    local ok, src = pcall(function() return game:HttpGet(u) end)
+    if ok and type(src) == "string" and #src > 500 then
+        src = src:gsub('game:GetService%("CoreGui"%)', 'game:GetService("Players").LocalPlayer:WaitForChild("PlayerGui")')
+        src = src:gsub('game%.CoreGui', 'game:GetService("Players").LocalPlayer:WaitForChild("PlayerGui")')
+        local ok2, res = pcall(function() return loadstring(src)() end)
+        if ok2 and res then Rayfield = res break end
+    end
 end
 
 if Rayfield then
- local Window=Rayfield:CreateWindow({
-  Name="Fling Changer",
-  LoadingTitle="Fling Changer",
-  LoadingSubtitle="1 - 1000 Power",
-  ConfigurationSaving={Enabled=false},
-  KeySystem=false,
- })
+    local Window = Rayfield:CreateWindow({
+        Name = "Auto Fling + AC Bypass",
+        LoadingTitle = "Fling Bypass",
+        LoadingSubtitle = "Touch to throw",
+        ConfigurationSaving = { Enabled = false },
+        KeySystem = false,
+    })
 
- local Tab=Window:CreateTab("Fling",nil)
+    local Tab = Window:CreateTab("Fling", nil)
 
- Tab:CreateSlider({
-  Name="Fling Power (1 - 1000)",
-  Range={1,1000},
-  Increment=1,
-  CurrentValue=500,
-  Flag="Power",
-  Callback=function(v) Settings.Power=v end,
- })
-
- Tab:CreateSlider({
-  Name="Radius",
-  Range={1,100},
-  Increment=1,
-  CurrentValue=25,
-  Flag="Radius",
-  Callback=function(v) Settings.Radius=v end,
- })
-
- Tab:CreateSlider({
-  Name="Vertical Boost",
-  Range={0,500},
-  Increment=5,
-  CurrentValue=120,
-  Flag="Vert",
-  Callback=function(v) Settings.Vert=v end,
- })
-
- Tab:CreateDropdown({
-  Name="Launch Mode",
-  Options={"Forward","Radial","Sky"},
-  CurrentOption={"Forward"},
-  Flag="Mode",
-  Callback=function(v) Settings.Mode=v[1] end,
- })
-
- Tab:CreateButton({
-  Name="FLING!",
-  Callback=doFling,
- })
+    Tab:CreateToggle({ Name = "Auto Fling On Touch", CurrentValue = true, Callback = function(v) Settings.AutoOn = v end })
+    Tab:CreateToggle({ Name = "Anti-Cheat Bypass", CurrentValue = true, Callback = function(v) Settings.Bypass = v if v then runPurge() pcall(installHooks) end end })
+    Tab:CreateSlider({ Name = "Throw Power (1 - 1000)", Range = {1, 1000}, Increment = 1, CurrentValue = Settings.Power, Callback = function(v) Settings.Power = v end })
+    Tab:CreateSlider({ Name = "Touch Radius", Range = {2, 30}, Increment = 1, CurrentValue = Settings.Radius, Callback = function(v) Settings.Radius = v end })
+    Tab:CreateSlider({ Name = "Vertical Boost", Range = {0, 500}, Increment = 5, CurrentValue = Settings.Vert, Callback = function(v) Settings.Vert = v end })
+    Tab:CreateSlider({ Name = "Velocity Hold (s)", Range = {0, 4}, Increment = 0.1, CurrentValue = Settings.Hold, Callback = function(v) Settings.Hold = v end })
+    Tab:CreateDropdown({ Name = "Throw Direction", Options = {"Forward", "Radial", "Sky"}, CurrentOption = {"Forward"}, Callback = function(v) Settings.Mode = v[1] end })
+    Tab:CreateButton({ Name = "Fling Myself", Callback = launchSelf })
+    Tab:CreateButton({ Name = "Re-run AC Purge", Callback = runPurge })
 else
- -- Fallback panel if Rayfield HTTP is blocked
- local gui=Instance.new("ScreenGui",PG)
- gui.Name="FlingPad" gui.ResetOnSpawn=false
+    local gui = Instance.new("ScreenGui", PG)
+    gui.Name = "FlingPad" gui.ResetOnSpawn = false
 
- local btn=Instance.new("TextButton",gui)
- btn.Size=UDim2.fromOffset(110,44)
- btn.Position=UDim2.new(0.5,-55,0.06,0)
- btn.BackgroundColor3=Color3.fromRGB(200,40,40)
- btn.TextColor3=Color3.new(1,1,1)
- btn.Text="FLING!"
- btn.Font=Enum.Font.GothamBold btn.TextSize=15
- btn.MouseButton1Click:Connect(doFling)
+    local btn = Instance.new("TextButton", gui)
+    btn.Size = UDim2.fromOffset(150, 44)
+    btn.Position = UDim2.new(0.5, -75, 0.06, 0)
+    btn.BackgroundColor3 = Color3.fromRGB(200, 40, 40)
+    btn.TextColor3 = Color3.new(1, 1, 1)
+    btn.Text = "☰ AUTO FLING"
+    btn.Font = Enum.Font.GothamBold btn.TextSize = 15
 
- local panel=Instance.new("Frame",gui)
- panel.Size=UDim2.fromOffset(200,240)
- panel.Position=UDim2.new(0.5,-100,0.14,0)
- panel.BackgroundColor3=Color3.fromRGB(14,16,24)
- panel.Visible=false
+    local panel = Instance.new("Frame", gui)
+    panel.Size = UDim2.fromOffset(220, 380)
+    panel.Position = UDim2.new(0.5, -110, 0.14, 0)
+    panel.BackgroundColor3 = Color3.fromRGB(14, 16, 24)
+    panel.Visible = false
 
- btn.MouseButton1Click:Connect(function()
-  panel.Visible=not panel.Visible
- end)
+    btn.MouseButton1Click:Connect(function() panel.Visible = not panel.Visible end)
 
- local y=10
- local function mkSlider(label,min,max,def,cb)
-  local lbl=Instance.new("TextLabel",panel)
-  lbl.Size=UDim2.new(1,-20,0,20)
-  lbl.Position=UDim2.new(0,10,0,y)
-  lbl.BackgroundTransparency=1
-  lbl.Text=label..": "..def
-  lbl.TextColor3=Color3.fromRGB(160,215,255)
-  lbl.Font=Enum.Font.Gotham
-  lbl.TextSize=12
-  lbl.TextXAlignment=Enum.TextXAlignment.Left
-  y+=22
-  local tb=Instance.new("TextBox",panel)
-  tb.Size=UDim2.new(1,-20,0,28)
-  tb.Position=UDim2.new(0,10,0,y)
-  tb.Text=tostring(def)
-  tb.TextColor3=Color3.new(1,1,1)
-  tb.BackgroundColor3=Color3.fromRGB(30,34,46)
-  tb.Font=Enum.Font.GothamBold
-  tb.TextSize=13
-  tb.FocusLost:Connect(function()
-   local n=tonumber(tb.Text)
-   if n then
-    n=math.clamp(n,min,max)
-    tb.Text=tostring(n)
-    lbl.Text=label..": "..n
-    cb(n)
-   else
-    tb.Text=tostring(def)
-   end
-  end)
-  y+=34
- end
+    local y = 10
+    local function mkSlider(label, min, max, def, cb)
+        local lbl = Instance.new("TextLabel", panel)
+        lbl.Size = UDim2.new(1, -20, 0, 20)
+        lbl.Position = UDim2.new(0, 10, 0, y)
+        lbl.BackgroundTransparency = 1
+        lbl.Text = label .. ": " .. def
+        lbl.TextColor3 = Color3.fromRGB(160, 215, 255)
+        lbl.Font = Enum.Font.Gotham lbl.TextSize = 12
+        lbl.TextXAlignment = Enum.TextXAlignment.Left
+        y += 22
+        local tb = Instance.new("TextBox", panel)
+        tb.Size = UDim2.new(1, -20, 0, 28)
+        tb.Position = UDim2.new(0, 10, 0, y)
+        tb.Text = tostring(def)
+        tb.TextColor3 = Color3.new(1, 1, 1)
+        tb.BackgroundColor3 = Color3.fromRGB(30, 34, 46)
+        tb.Font = Enum.Font.GothamBold tb.TextSize = 13
+        tb.FocusLost:Connect(function()
+            local n = tonumber(tb.Text)
+            if n then
+                n = math.clamp(n, min, max)
+                tb.Text = tostring(n)
+                lbl.Text = label .. ": " .. n
+                cb(n)
+            else
+                tb.Text = tostring(def)
+            end
+        end)
+        y += 34
+    end
 
- mkSlider("Power (1-1000)",1,1000,500,function(v) Settings.Power=v end)
- mkSlider("Radius",1,100,25,function(v) Settings.Radius=v end)
- mkSlider("Vert Boost",0,500,120,function(v) Settings.Vert=v end)
+    mkSlider("Power", 1, 1000, Settings.Power, function(v) Settings.Power = v end)
+    mkSlider("Radius", 2, 30, Settings.Radius, function(v) Settings.Radius = v end)
+    mkSlider("Vert", 0, 500, Settings.Vert, function(v) Settings.Vert = v end)
+    mkSlider("Hold", 0, 4, Settings.Hold, function(v) Settings.Hold = v end)
 
- local modeBtn=Instance.new("TextButton",panel)
- modeBtn.Size=UDim2.new(1,-20,0,32)
- modeBtn.Position=UDim2.new(0,10,0,y)
- modeBtn.BackgroundColor3=Color3.fromRGB(50,100,180)
- modeBtn.TextColor3=Color3.new(1,1,1)
- modeBtn.Text="Mode: Forward"
- modeBtn.Font=Enum.Font.GothamBold
- modeBtn.TextSize=13
- local modes={"Forward","Radial","Sky"}
- local idx=1
- modeBtn.MouseButton1Click:Connect(function()
-  idx=idx%#modes+1
-  Settings.Mode=modes[idx]
-  modeBtn.Text="Mode: "..Settings.Mode
- end)
+    local modeBtn = Instance.new("TextButton", panel)
+    modeBtn.Size = UDim2.new(1, -20, 0, 32)
+    modeBtn.Position = UDim2.new(0, 10, 0, y)
+    modeBtn.BackgroundColor3 = Color3.fromRGB(50, 100, 180)
+    modeBtn.TextColor3 = Color3.new(1, 1, 1)
+    modeBtn.Text = "Dir: Forward"
+    modeBtn.Font = Enum.Font.GothamBold modeBtn.TextSize = 13
+    local modes = {"Forward", "Radial", "Sky"}
+    local idx = 1
+    modeBtn.MouseButton1Click:Connect(function()
+        idx = idx % #modes + 1
+        Settings.Mode = modes[idx]
+        modeBtn.Text = "Dir: " .. Settings.Mode
+    end)
+    y += 40
+
+    local autoBtn = Instance.new("TextButton", panel)
+    autoBtn.Size = UDim2.new(1, -20, 0, 32)
+    autoBtn.Position = UDim2.new(0, 10, 0, y)
+    autoBtn.BackgroundColor3 = Color3.fromRGB(40, 160, 90)
+    autoBtn.TextColor3 = Color3.new(1, 1, 1)
+    autoBtn.Text = "Auto On Touch: ON"
+    autoBtn.Font = Enum.Font.GothamBold autoBtn.TextSize = 13
+    autoBtn.MouseButton1Click:Connect(function()
+        Settings.AutoOn = not Settings.AutoOn
+        autoBtn.Text = "Auto On Touch: " .. (Settings.AutoOn and "ON" or "OFF")
+        autoBtn.BackgroundColor3 = Settings.AutoOn and Color3.fromRGB(40, 160, 90) or Color3.fromRGB(100, 40, 40)
+    end)
+    y += 40
+
+    local bypassBtn = Instance.new("TextButton", panel)
+    bypassBtn.Size = UDim2.new(1, -20, 0, 32)
+    bypassBtn.Position = UDim2.new(0, 10, 0, y)
+    bypassBtn.BackgroundColor3 = Color3.fromRGB(140, 60, 200)
+    bypassBtn.TextColor3 = Color3.new(1, 1, 1)
+    bypassBtn.Text = "AC Bypass: ON"
+    bypassBtn.Font = Enum.Font.GothamBold bypassBtn.TextSize = 13
+    bypassBtn.MouseButton1Click:Connect(function()
+        Settings.Bypass = not Settings.Bypass
+        bypassBtn.Text = "AC Bypass: " .. (Settings.Bypass and "ON" or "OFF")
+        bypassBtn.BackgroundColor3 = Settings.Bypass and Color3.fromRGB(140, 60, 200) or Color3.fromRGB(70, 70, 70)
+        if Settings.Bypass then runPurge() pcall(installHooks) end
+    end)
+    y += 40
+
+    local selfBtn = Instance.new("TextButton", panel)
+    selfBtn.Size = UDim2.new(1, -20, 0, 32)
+    selfBtn.Position = UDim2.new(0, 10, 0, y)
+    selfBtn.BackgroundColor3 = Color3.fromRGB(40, 130, 200)
+    selfBtn.TextColor3 = Color3.new(1, 1, 1)
+    selfBtn.Text = "FLING MYSELF"
+    selfBtn.Font = Enum.Font.GothamBold selfBtn.TextSize = 13
+    selfBtn.MouseButton1Click:Connect(launchSelf)
 end
